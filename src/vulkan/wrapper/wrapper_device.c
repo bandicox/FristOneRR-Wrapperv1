@@ -142,11 +142,14 @@ wrapper_create_device_queue(struct wrapper_device *device,
 
    device->queueCount = pCreateInfo->queueCreateInfoCount;
    device->queues = vk_zalloc(&device->vk.alloc,
-                           sizeof(queue) * pCreateInfo->queueCreateInfoCount,
+                           sizeof(*device->queues) * pCreateInfo->queueCreateInfoCount,
                            8, VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
-   for (int i = 0; i < pCreateInfo->queueCreateInfoCount; i++) {
+   if (pCreateInfo->queueCreateInfoCount > 0 && !device->queues)
+      return VK_ERROR_OUT_OF_HOST_MEMORY;
+
+   for (uint32_t i = 0; i < pCreateInfo->queueCreateInfoCount; i++) {
       create_info = &pCreateInfo->pQueueCreateInfos[i];
-      for (int j = 0; j < create_info->queueCount; j++) {
+      for (uint32_t j = 0; j < create_info->queueCount; j++) {
          queue = vk_zalloc(&device->vk.alloc, sizeof(*queue), 8,
                            VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
          if (!queue)
@@ -161,21 +164,26 @@ wrapper_create_device_queue(struct wrapper_device *device,
                   .queueFamilyIndex = create_info->queueFamilyIndex,
                   .queueIndex = j,
                },
-               &queue->dispatch_handle);;
+               &queue->dispatch_handle);
          } else {
             device->dispatch_table.GetDeviceQueue(
                device->dispatch_handle, create_info->queueFamilyIndex,
                j, &queue->dispatch_handle);
          }
          queue->device = device;
-         device->queues[i] = queue;
 
          result = vk_queue_init(&queue->vk, &device->vk, create_info, j);
          if (result != VK_SUCCESS) {
             vk_free(&device->vk.alloc, queue);
             return result;
          }
-         
+
+         /* Retain one helper queue per created family; all queues remain in
+          * vk_device's queue list for normal vkGetDeviceQueue lookups.
+          */
+         if (j == 0)
+            device->queues[i] = queue;
+
          list_inithead(&queue->staging_resources);
          simple_mtx_init(&queue->resource_mutex, mtx_plain);
          static uint32_t obj_id = 0;
@@ -184,6 +192,19 @@ wrapper_create_device_queue(struct wrapper_device *device,
    }
 
    return VK_SUCCESS;
+}
+
+static struct wrapper_queue *
+wrapper_find_queue_for_family(struct wrapper_device *device,
+                              uint32_t queue_family_index)
+{
+   for (uint32_t i = 0; i < device->queueCount; i++) {
+      struct wrapper_queue *queue = device->queues[i];
+      if (queue && queue->vk.queue_family_index == queue_family_index)
+         return queue;
+   }
+
+   return NULL;
 }
 
 WRAPPER_CreateDevice(VkPhysicalDevice physicalDevice,
@@ -197,9 +218,30 @@ WRAPPER_CreateDevice(VkPhysicalDevice physicalDevice,
    VkDeviceCreateInfo wrapper_create_info = *pCreateInfo;
    struct vk_device_dispatch_table dispatch_table;
    struct wrapper_device *device;
-   VkPhysicalDeviceFeatures2 *pdf2;
-   VkPhysicalDeviceFeatures *pdf;
+   VkPhysicalDeviceFeatures2 *pdf2 = NULL;
+   VkPhysicalDeviceFeatures *pdf = NULL;
+   VkPhysicalDeviceFeatures enabled_features_copy;
+   VkPhysicalDeviceFeatures2 enabled_features2_copy;
+   bool inject_fault_features = false;
+   const VkPhysicalDeviceFeatures2 *input_features2 =
+      vk_find_struct_const(pCreateInfo->pNext, PHYSICAL_DEVICE_FEATURES_2);
+   const bool features2_is_head =
+      input_features2 != NULL && pCreateInfo->pNext == input_features2;
    VkResult result;
+
+   /*
+    * If the Features2 node is not the head of the pNext chain, do not cast
+    * away const and patch the application's chain. In that uncommon layout
+    * we can only pass through features the underlying device really supports.
+    */
+   if (input_features2 && !features2_is_head) {
+      const VkPhysicalDeviceFeatures *requested = &input_features2->features;
+      const struct vk_features *base = &physical_device->base_supported_features;
+      if ((requested->textureCompressionBC && !base->textureCompressionBC) ||
+          (requested->shaderClipDistance && !base->shaderClipDistance) ||
+          (requested->shaderCullDistance && !base->shaderCullDistance))
+         return vk_error(physical_device, VK_ERROR_FEATURE_NOT_PRESENT);
+   }
 
    WLOGD("wrapper_CreateDevice: Application requested the following features");
    LOG_STRUCT(VkDeviceCreateInfo, pCreateInfo);
@@ -245,31 +287,18 @@ WRAPPER_CreateDevice(VkPhysicalDevice physicalDevice,
    };
    if (physical_device->base_supported_extensions.EXT_device_fault) {
       WLOGD("Turning on VK_EXT_device_fault for better GPU fault reporting.");
-      VkPhysicalDeviceFaultFeaturesEXT *ext =
-         (VkPhysicalDeviceFaultFeaturesEXT*) vk_find_struct_const(pCreateInfo, PHYSICAL_DEVICE_FAULT_FEATURES_EXT);
+      const VkPhysicalDeviceFaultFeaturesEXT *ext =
+         vk_find_struct_const(pCreateInfo->pNext, PHYSICAL_DEVICE_FAULT_FEATURES_EXT);
 
       if (ext == NULL) {
+         fault_features_ext.deviceFault =
+            physical_device->base_supported_features.deviceFault;
+         fault_features_ext.deviceFaultVendorBinary =
+            physical_device->base_supported_features.deviceFaultVendorBinary;
+         inject_fault_features = true;
          wrapper_create_info.pNext = &fault_features_ext;
-         ext = &fault_features_ext;
       }
-      ext->deviceFault = physical_device->base_supported_features.deviceFault;
-      ext->deviceFaultVendorBinary = physical_device->base_supported_features.deviceFaultVendorBinary;
    }
-
-#define DISABLE_EXT(extension, type, feature) \
-   if (!physical_device->base_supported_features.feature) { \
-      VK_STRUCTURE_TYPE_##type##_cast *ext = (VK_STRUCTURE_TYPE_##type##_cast *) vk_find_struct_const(pCreateInfo, type); \
-      if (ext) { \
-         WLOG("Faking extension support for " #extension "->" #feature); \
-         ext->feature = ext->feature & physical_device->base_supported_features.feature; \
-      } \
-   }
-
-   DISABLE_EXT(EXT_transform_feedback, PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT, geometryStreams);
-   DISABLE_EXT(EXT_transform_feedback, PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT, transformFeedback);
-   DISABLE_EXT(EXT_host_query_reset, PHYSICAL_DEVICE_HOST_QUERY_RESET_FEATURES_EXT, hostQueryReset);
-   DISABLE_EXT(EXT_custom_border_color, PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT, customBorderColors);
-   DISABLE_EXT(EXT_custom_border_color, PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT, customBorderColorWithoutFormat);
 
    result = vk_device_init(&device->vk, &physical_device->vk,
                            &dispatch_table, pCreateInfo, pAllocator);
@@ -290,12 +319,24 @@ WRAPPER_CreateDevice(VkPhysicalDevice physicalDevice,
    wrapper_create_info.enabledExtensionCount = wrapper_enable_extension_count;
    wrapper_create_info.ppEnabledExtensionNames = wrapper_enable_extensions;
    
-   pdf = (void *)pCreateInfo->pEnabledFeatures;
-   pdf2 = __vk_find_struct((void *)pCreateInfo->pNext,
-            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2);
+   if (pCreateInfo->pEnabledFeatures) {
+      enabled_features_copy = *pCreateInfo->pEnabledFeatures;
+      wrapper_create_info.pEnabledFeatures = &enabled_features_copy;
+      pdf = &enabled_features_copy;
+   }
+
+   if (features2_is_head) {
+      enabled_features2_copy = *input_features2;
+      if (inject_fault_features) {
+         fault_features_ext.pNext = &enabled_features2_copy;
+         wrapper_create_info.pNext = &fault_features_ext;
+      } else {
+         wrapper_create_info.pNext = &enabled_features2_copy;
+      }
+      pdf2 = &enabled_features2_copy;
+   }
    
    #define DISABLE_FEATURE(feature) \
-   if (!physical_device->base_supported_features.feature) WLOG("Faking feature support for " #feature); \
    if (pdf && pdf->feature) { \
       pdf->feature &= physical_device->base_supported_features.feature; \
    } \
@@ -303,19 +344,9 @@ WRAPPER_CreateDevice(VkPhysicalDevice physicalDevice,
       pdf2->features.feature &= physical_device->base_supported_features.feature; \
    }
 
-   DISABLE_FEATURE(geometryShader);
    DISABLE_FEATURE(textureCompressionBC);
-   DISABLE_FEATURE(multiViewport);
-   DISABLE_FEATURE(depthClamp);
-   DISABLE_FEATURE(depthBiasClamp);
-   DISABLE_FEATURE(fillModeNonSolid);
    DISABLE_FEATURE(shaderClipDistance);
    DISABLE_FEATURE(shaderCullDistance);
-   DISABLE_FEATURE(dualSrcBlend);
-   DISABLE_FEATURE(multiDrawIndirect); // Missing on G57 r32p1
-   DISABLE_FEATURE(vertexPipelineStoresAndAtomics); // Missing on G57 r32p1
-   // DISABLE_FEATURE(logicOp); // Missing on G57 r32p1
-   // DISABLE_FEATURE(variableMultisampleRate); // Missing on G57 r32p1
    
    // DEBUG: Disable ClipDistance
    if (CHECK_FLAG("FORCE_CLIP_DISTANCE")) {
@@ -388,18 +419,25 @@ WRAPPER_CreateDevice(VkPhysicalDevice physicalDevice,
       return vk_error(physical_device, result);
    }
 
-   // Allocate a dedicated pool for graphics/compute tasks
+   // Find the helper queue by its Vulkan family index, not by the order
+   // in which VkDeviceQueueCreateInfo entries were supplied by the application.
+   device->graphics_queue_idx = UINT32_MAX;
    int graphics_queue_idx = FindGraphicsComputeQueueFamilies(physical_device);
    if (graphics_queue_idx >= 0) {
-      device->graphics_queue = device->queues[graphics_queue_idx];
-      device->graphics_queue_idx = graphics_queue_idx;
-      VkCommandPoolCreateInfo commandPoolInfo = {
-         .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
-         .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
-         .queueFamilyIndex = graphics_queue_idx,
-      };
+      device->graphics_queue =
+         wrapper_find_queue_for_family(device, (uint32_t) graphics_queue_idx);
+      if (device->graphics_queue) {
+         device->graphics_queue_idx = (uint32_t) graphics_queue_idx;
+         VkCommandPoolCreateInfo commandPoolInfo = {
+            .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+            .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
+            .queueFamilyIndex = (uint32_t) graphics_queue_idx,
+         };
 
-      WCHECK(CreateCommandPool((VkDevice) device, &commandPoolInfo, NULL, &device->computePool));
+         WCHECK(CreateCommandPool((VkDevice) device, &commandPoolInfo, NULL, &device->computePool));
+      } else {
+         WLOG("No graphics+compute queue from the required family was created; BCn compute emulation will use its fallback path");
+      }
    } else {
       WLOGE("Could not find a graphics & compute queue");
    }
@@ -632,6 +670,10 @@ WRAPPER_DestroyDevice(VkDevice _device, const VkAllocationCallbacks* pAllocator)
    list_for_each_entry_safe(struct vk_queue, queue, &device->vk.queues, link) {
       vk_queue_finish(queue);
       vk_free2(&device->vk.alloc, pAllocator, queue);
+   }
+   if (device->queues) {
+      vk_free(&device->vk.alloc, device->queues);
+      device->queues = NULL;
    }
    if (device->dispatch_handle != VK_NULL_HANDLE) {
       device->dispatch_table.DestroyDevice(device->
@@ -1060,11 +1102,11 @@ static int FindComputeQueueFamilies(struct wrapper_physical_device* physical_dev
 
 
 static void GetQueueForCompute(struct wrapper_device* _device, struct wrapper_queue** pQueue) {
-   // struct vk_device* device = &_device->vk;
-   static int compute_index = -1; 
-   if (compute_index < 0) {
-      compute_index = FindComputeQueueFamilies(_device->physical);
-   }
+   /* Queue-family indices are properties of a physical device. Do not keep
+    * them in a process-global static: multiple devices may expose different
+    * queue-family layouts.
+    */
+   int compute_index = FindComputeQueueFamilies(_device->physical);
 
    if (compute_index < 0) {
       WLOG("ERROR: No compute queue family found");
@@ -1072,16 +1114,7 @@ static void GetQueueForCompute(struct wrapper_device* _device, struct wrapper_qu
       return;
    }
 
-   struct vk_queue *queue = NULL;
-   for (int i = 0; i < _device->queueCount; i++) {
-      struct wrapper_queue *iter = _device->queues[i];
-      if (iter->vk.queue_family_index == compute_index) {
-         *pQueue = iter;
-         return;
-      }
-   }
-
-   *pQueue = NULL;
+   *pQueue = wrapper_find_queue_for_family(_device, (uint32_t) compute_index);
 }
 
 static VkResult SubmitOneTimeCommands(

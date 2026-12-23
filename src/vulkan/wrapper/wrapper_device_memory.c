@@ -10,6 +10,7 @@
 #include "vk_printers.h"
 #include "wrapper_checks.h"
 
+#include <fcntl.h>
 #include <android/hardware_buffer.h>
 #include <vndk/hardware_buffer.h>
 #include <sys/mman.h>
@@ -78,17 +79,20 @@ wrapper_dmabuf_alloc(struct wrapper_device *device, size_t size)
 
 uint32_t
 wrapper_select_device_memory_type(struct wrapper_device *device,
-                                  VkMemoryPropertyFlags flags) {
-   VkPhysicalDeviceMemoryProperties *props =
+                                  VkMemoryPropertyFlags flags,
+                                  uint32_t memory_type_bits) {
+   const VkPhysicalDeviceMemoryProperties *props =
       &device->physical->memory_properties;
-   int idx;
 
-   for (idx = 0; idx < props->memoryTypeCount; idx ++) {
-      if (props->memoryTypes[idx].propertyFlags & flags) {
-         break;
-      }
+   for (uint32_t idx = 0; idx < props->memoryTypeCount; idx++) {
+      if ((memory_type_bits & (1u << idx)) == 0)
+         continue;
+
+      if ((props->memoryTypes[idx].propertyFlags & flags) == flags)
+         return idx;
    }
-   return idx < props->memoryTypeCount ? idx : UINT32_MAX;
+
+   return UINT32_MAX;
 }
 
 static VkResult
@@ -122,14 +126,22 @@ wrapper_allocate_memory_dmaheap(struct wrapper_device *device,
       .fd = os_dupfd_cloexec(*out_fd),
       .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
    };
+   if (import_fd_info.fd < 0)
+      return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+
    allocate_info = *pAllocateInfo;
    allocate_info.pNext = &import_fd_info;
    allocate_info.memoryTypeIndex =
       wrapper_select_device_memory_type(device,
          VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT |
          VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-         VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
+         VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
          memory_fd_props.memoryTypeBits);
+
+   if (allocate_info.memoryTypeIndex == UINT32_MAX) {
+      close(import_fd_info.fd);
+      return VK_ERROR_FEATURE_NOT_PRESENT;
+   }
 
    result = wrapper_device_trampolines.AllocateMemory((VkDevice) device, &allocate_info, pAllocator, pMemory);
 
@@ -298,7 +310,8 @@ WRAPPER_AllocateMemory(VkDevice _device,
                        const VkAllocationCallbacks* pAllocator,
                        VkDeviceMemory* pMemory) {
     VK_FROM_HANDLE(wrapper_device, device, _device);
-    struct wrapper_device_memory *mem;
+    struct wrapper_device_memory *mem = NULL;
+    VkMemoryAllocateInfo allocate_info = *pAllocateInfo;
     VkResult result;
 
     bool debug = should_log_memory_debug();
@@ -339,6 +352,7 @@ WRAPPER_AllocateMemory(VkDevice _device,
         vk_error(device, result);
         goto out;
     }
+    mem->alloc_size = pAllocateInfo->allocationSize;
 
     if (debug) WLOGD("Trying dmabuf");
     result = wrapper_allocate_memory_dmabuf(device, pAllocateInfo,
@@ -367,13 +381,12 @@ WRAPPER_AllocateMemory(VkDevice _device,
     }
 
 out:
-    simple_mtx_unlock(&mem->device->resource_mutex);
+    simple_mtx_unlock(&device->resource_mutex);
     if (debug) WLOGD("vkAllocateMemory returned %d", result);
     goto tracking;
 
 fallback:
     if (debug) WLOGD("Dispatching to vkAllocateMemory (not emulating AllocateMemory)");
-    VkMemoryAllocateInfo allocate_info = *pAllocateInfo;
     result = CHECK(AllocateMemory(_device, &allocate_info, pAllocator, pMemory));
     if (debug) WLOGD("vkAllocateMemory returned %d", result);
 
@@ -460,7 +473,6 @@ WRAPPER_MapMemory2KHR(VkDevice _device,
 
    if (debug) WLOGD("Creating a memory map for mem %p (ahb=%p)", pMemoryMapInfo->memory, mem->ahardware_buffer);
 
-   int ahb_size = -1;
    if (mem->ahardware_buffer) {
       const native_handle_t *handle;
       const int *handle_fds;
@@ -477,13 +489,12 @@ WRAPPER_MapMemory2KHR(VkDevice _device,
             continue;
          }
          if (size >= mem->alloc_size) {
-            if (debug) WLOGD("Found size from lseek(idx=%d, fd=%d) = %x (vs alloc_size of %x)", idx, handle_fds[idx], size, mem->alloc_size);
-            ahb_size = size;
+            if (debug) WLOGD("Found size from lseek(idx=%d, fd=%d) = %lld (vs alloc_size of %zu)", idx, handle_fds[idx], (long long)size, mem->alloc_size);
             break;
          }
       }
       if (idx >= handle->numFds) {
-         WLOGE("Failed to find an appropriate AHB fd >= alloc_size of 0x%x", mem->alloc_size);
+         WLOGE("Failed to find an appropriate AHB fd >= alloc_size of 0x%zx", mem->alloc_size);
          return vk_error(device, VK_ERROR_MEMORY_MAP_FAILED);
       }
       fd = handle_fds[idx];
@@ -493,18 +504,57 @@ WRAPPER_MapMemory2KHR(VkDevice _device,
 
    if (debug) WLOGD("mem %p associated with fd %d", pMemoryMapInfo->memory, fd);
 
-   if (pMemoryMapInfo->size == VK_WHOLE_SIZE) {
-      int result = mem->alloc_size > 0 ?
-         mem->alloc_size : lseek(fd, 0, SEEK_END);
-      if (result < 0) {
-         WLOGE("Failed to lseek(fd=%d, 0, SEEK_END), previous ahb_size = %x, errno = %d", fd, ahb_size, errno);
+   /*
+    * The placed mapping starts at allocation offset zero, while ppData is
+    * returned at base + VkMemoryMapInfoKHR::offset.  Therefore a finite
+    * mapping must cover offset + size, not merely size.  Keep the arithmetic
+    * in 64 bits until it has been range-checked against size_t.
+    */
+   uint64_t requested_offset = pMemoryMapInfo->offset;
+   uint64_t allocation_size = mem->alloc_size;
+   if (allocation_size == 0) {
+      off_t fd_size = lseek(fd, 0, SEEK_END);
+      if (fd_size < 0) {
+         WLOGE("Failed to determine dma-buf size for fd=%d (errno=%d)",
+               fd, errno);
+         return vk_error(device, VK_ERROR_MEMORY_MAP_FAILED);
       }
-      mem->map_size = result;
-   } else {
-      mem->map_size = pMemoryMapInfo->size;
+      allocation_size = (uint64_t)fd_size;
    }
 
-   if (debug) WLOGD("Mmapping mem %p with fd %d to %p with size %x", pMemoryMapInfo->memory, fd, placed_info->pPlacedAddress, mem->map_size);
+   uint64_t requested_map_size;
+   if (pMemoryMapInfo->size == VK_WHOLE_SIZE) {
+      if (requested_offset > allocation_size) {
+         WLOGE("MapMemory2KHR offset 0x%llx exceeds allocation size 0x%llx",
+               (unsigned long long)requested_offset,
+               (unsigned long long)allocation_size);
+         return vk_error(device, VK_ERROR_MEMORY_MAP_FAILED);
+      }
+      requested_map_size = allocation_size;
+   } else {
+      uint64_t requested_size = pMemoryMapInfo->size;
+      if (requested_size == 0 ||
+          requested_offset > UINT64_MAX - requested_size ||
+          requested_offset + requested_size > allocation_size) {
+         WLOGE("Invalid placed memory range: offset=0x%llx size=0x%llx allocation=0x%llx",
+               (unsigned long long)requested_offset,
+               (unsigned long long)requested_size,
+               (unsigned long long)allocation_size);
+         return vk_error(device, VK_ERROR_MEMORY_MAP_FAILED);
+      }
+      requested_map_size = requested_offset + requested_size;
+   }
+
+   if (requested_map_size == 0 || requested_map_size > SIZE_MAX) {
+      WLOGE("Placed memory mapping size 0x%llx cannot be represented by size_t",
+            (unsigned long long)requested_map_size);
+      return vk_error(device, VK_ERROR_MEMORY_MAP_FAILED);
+   }
+   mem->map_size = (size_t)requested_map_size;
+
+   if (debug) WLOGD("Mmapping mem %p with fd %d to %p with size %zu",
+                    pMemoryMapInfo->memory, fd, placed_info->pPlacedAddress,
+                    mem->map_size);
    mem->map_address = mmap(placed_info->pPlacedAddress,
       mem->map_size, PROT_READ | PROT_WRITE,
          MAP_SHARED | MAP_FIXED, fd, 0);

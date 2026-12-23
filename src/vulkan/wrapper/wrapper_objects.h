@@ -156,7 +156,8 @@ wrapper_setup_device_features(struct wrapper_physical_device *physical_device);
 
 uint32_t
 wrapper_select_device_memory_type(struct wrapper_device *device,
-                                  VkMemoryPropertyFlags flags);
+                                  VkMemoryPropertyFlags flags,
+                                  uint32_t memory_type_bits);
 
 VkResult
 wrapper_device_memory_create(struct wrapper_device *device,
