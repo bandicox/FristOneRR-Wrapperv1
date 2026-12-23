@@ -72,11 +72,36 @@ static void *get_vulkan_handle_icd()
    }
 
    if (hooks && path && (stat(path, &sb) == 0)) {
+      typedef void *(*adrenotools_open_libvulkan_fn)(
+         int, int, const char *, const char *, const char *, const char *,
+         const char *, void **);
+      adrenotools_open_libvulkan_fn open_custom_driver =
+         (adrenotools_open_libvulkan_fn)dlsym(
+            RTLD_DEFAULT, "adrenotools_open_libvulkan");
+
+      if (!open_custom_driver) {
+         WLOGE("Custom Vulkan driver requested, but "
+               "adrenotools_open_libvulkan is not available");
+         return NULL;
+      }
+
       WLOG("get_vulkan_handle: hooks=%s, path=%s, name=%s", hooks, path, name);
-      char *temp;
-      asprintf(&temp, "%s%s", path, "temp");
-      mkdir(temp, S_IRWXU | S_IRWXG);
-      return  adrenotools_open_libvulkan(RTLD_NOW, ADRENOTOOLS_DRIVER_CUSTOM, temp, hooks, path, name, NULL, NULL);
+      char *temp = NULL;
+      if (asprintf(&temp, "%s%s", path, "temp") < 0 || !temp) {
+         WLOGE("Failed to allocate temporary driver path");
+         return NULL;
+      }
+      if (mkdir(temp, S_IRWXU | S_IRWXG) != 0 && errno != EEXIST) {
+         WLOGE("Failed to create temporary driver directory %s: errno=%d",
+               temp, errno);
+         free(temp);
+         return NULL;
+      }
+
+      void *handle = open_custom_driver(RTLD_NOW, ADRENOTOOLS_DRIVER_CUSTOM,
+                                        temp, hooks, path, name, NULL, NULL);
+      free(temp);
+      return handle;
    } else  {
       WLOG("get_vulkan_handle: defaulting to %s", DEFAULT_VULKAN_PATH);
       return dlopen(DEFAULT_VULKAN_PATH, RTLD_NOW | RTLD_LOCAL);
