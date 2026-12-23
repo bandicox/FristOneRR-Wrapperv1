@@ -186,6 +186,9 @@ VK_TYPES_BLACKLIST = [
     'VkSysmemColorSpaceFUCHSIA',
     'VkViSurfaceCreateInfoNN',
     'VkWaylandSurfaceCreateInfoKHR',
+    # Desktop X11 WSI structs are not available in the Android NDK headers.
+    'VkXcbSurfaceCreateInfoKHR',
+    'VkXlibSurfaceCreateInfoKHR',
     'VkWin32KeyedMutexAcquireReleaseInfoKHR',
     'VkWin32KeyedMutexAcquireReleaseInfoNV',
     'VkWin32SurfaceCreateInfoKHR',
