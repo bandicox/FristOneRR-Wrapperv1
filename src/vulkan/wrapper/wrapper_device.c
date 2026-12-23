@@ -222,6 +222,7 @@ WRAPPER_CreateDevice(VkPhysicalDevice physicalDevice,
    VkPhysicalDeviceFeatures *pdf = NULL;
    VkPhysicalDeviceFeatures enabled_features_copy;
    VkPhysicalDeviceFeatures2 enabled_features2_copy;
+   bool inject_fault_features = false;
    const VkPhysicalDeviceFeatures2 *input_features2 =
       vk_find_struct_const(pCreateInfo->pNext, PHYSICAL_DEVICE_FEATURES_2);
    const bool features2_is_head =
@@ -289,8 +290,10 @@ WRAPPER_CreateDevice(VkPhysicalDevice physicalDevice,
       const VkPhysicalDeviceFaultFeaturesEXT *ext =
          vk_find_struct_const(pCreateInfo->pNext, PHYSICAL_DEVICE_FAULT_FEATURES_EXT);
 
-      if (ext == NULL)
+      if (ext == NULL) {
+         inject_fault_features = true;
          wrapper_create_info.pNext = &fault_features_ext;
+      }
    }
 
    result = vk_device_init(&device->vk, &physical_device->vk,
@@ -320,7 +323,12 @@ WRAPPER_CreateDevice(VkPhysicalDevice physicalDevice,
 
    if (features2_is_head) {
       enabled_features2_copy = *input_features2;
-      wrapper_create_info.pNext = &enabled_features2_copy;
+      if (inject_fault_features) {
+         fault_features_ext.pNext = &enabled_features2_copy;
+         wrapper_create_info.pNext = &fault_features_ext;
+      } else {
+         wrapper_create_info.pNext = &enabled_features2_copy;
+      }
       pdf2 = &enabled_features2_copy;
    }
    
