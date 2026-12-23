@@ -277,21 +277,6 @@ WRAPPER_CreateDevice(VkPhysicalDevice physicalDevice,
       ext->deviceFaultVendorBinary = physical_device->base_supported_features.deviceFaultVendorBinary;
    }
 
-#define DISABLE_EXT(extension, type, feature) \
-   if (!physical_device->base_supported_features.feature) { \
-      VK_STRUCTURE_TYPE_##type##_cast *ext = (VK_STRUCTURE_TYPE_##type##_cast *) vk_find_struct_const(pCreateInfo, type); \
-      if (ext) { \
-         WLOG("Faking extension support for " #extension "->" #feature); \
-         ext->feature = ext->feature & physical_device->base_supported_features.feature; \
-      } \
-   }
-
-   DISABLE_EXT(EXT_transform_feedback, PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT, geometryStreams);
-   DISABLE_EXT(EXT_transform_feedback, PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT, transformFeedback);
-   DISABLE_EXT(EXT_host_query_reset, PHYSICAL_DEVICE_HOST_QUERY_RESET_FEATURES_EXT, hostQueryReset);
-   DISABLE_EXT(EXT_custom_border_color, PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT, customBorderColors);
-   DISABLE_EXT(EXT_custom_border_color, PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT, customBorderColorWithoutFormat);
-
    result = vk_device_init(&device->vk, &physical_device->vk,
                            &dispatch_table, pCreateInfo, pAllocator);
 
@@ -316,7 +301,6 @@ WRAPPER_CreateDevice(VkPhysicalDevice physicalDevice,
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2);
    
    #define DISABLE_FEATURE(feature) \
-   if (!physical_device->base_supported_features.feature) WLOG("Faking feature support for " #feature); \
    if (pdf && pdf->feature) { \
       pdf->feature &= physical_device->base_supported_features.feature; \
    } \
@@ -324,17 +308,9 @@ WRAPPER_CreateDevice(VkPhysicalDevice physicalDevice,
       pdf2->features.feature &= physical_device->base_supported_features.feature; \
    }
 
-   DISABLE_FEATURE(geometryShader);
    DISABLE_FEATURE(textureCompressionBC);
-   DISABLE_FEATURE(multiViewport);
-   DISABLE_FEATURE(depthClamp);
-   DISABLE_FEATURE(depthBiasClamp);
-   DISABLE_FEATURE(fillModeNonSolid);
    DISABLE_FEATURE(shaderClipDistance);
    DISABLE_FEATURE(shaderCullDistance);
-   DISABLE_FEATURE(dualSrcBlend);
-   DISABLE_FEATURE(multiDrawIndirect); // Missing on G57 r32p1
-   DISABLE_FEATURE(vertexPipelineStoresAndAtomics); // Missing on G57 r32p1
    // DISABLE_FEATURE(logicOp); // Missing on G57 r32p1
    // DISABLE_FEATURE(variableMultisampleRate); // Missing on G57 r32p1
    
