@@ -9,6 +9,10 @@
 #include "vk_printers.h"
 #include "graphics_env_hooks.h"
 
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+
 const struct vk_instance_extension_table wrapper_instance_extensions = {
    .KHR_get_surface_capabilities2 = true,
    .EXT_surface_maintenance1 = true,
