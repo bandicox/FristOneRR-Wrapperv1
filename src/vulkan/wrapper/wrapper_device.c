@@ -218,9 +218,29 @@ WRAPPER_CreateDevice(VkPhysicalDevice physicalDevice,
    VkDeviceCreateInfo wrapper_create_info = *pCreateInfo;
    struct vk_device_dispatch_table dispatch_table;
    struct wrapper_device *device;
-   VkPhysicalDeviceFeatures2 *pdf2;
-   VkPhysicalDeviceFeatures *pdf;
+   VkPhysicalDeviceFeatures2 *pdf2 = NULL;
+   VkPhysicalDeviceFeatures *pdf = NULL;
+   VkPhysicalDeviceFeatures enabled_features_copy;
+   VkPhysicalDeviceFeatures2 enabled_features2_copy;
+   const VkPhysicalDeviceFeatures2 *input_features2 =
+      vk_find_struct_const(pCreateInfo->pNext, PHYSICAL_DEVICE_FEATURES_2);
+   const bool features2_is_head =
+      input_features2 != NULL && pCreateInfo->pNext == input_features2;
    VkResult result;
+
+   /*
+    * If the Features2 node is not the head of the pNext chain, do not cast
+    * away const and patch the application's chain. In that uncommon layout
+    * we can only pass through features the underlying device really supports.
+    */
+   if (input_features2 && !features2_is_head) {
+      const VkPhysicalDeviceFeatures *requested = &input_features2->features;
+      const struct vk_features *base = &physical_device->base_supported_features;
+      if ((requested->textureCompressionBC && !base->textureCompressionBC) ||
+          (requested->shaderClipDistance && !base->shaderClipDistance) ||
+          (requested->shaderCullDistance && !base->shaderCullDistance))
+         return vk_error(physical_device, VK_ERROR_FEATURE_NOT_PRESENT);
+   }
 
    WLOGD("wrapper_CreateDevice: Application requested the following features");
    LOG_STRUCT(VkDeviceCreateInfo, pCreateInfo);
@@ -266,15 +286,11 @@ WRAPPER_CreateDevice(VkPhysicalDevice physicalDevice,
    };
    if (physical_device->base_supported_extensions.EXT_device_fault) {
       WLOGD("Turning on VK_EXT_device_fault for better GPU fault reporting.");
-      VkPhysicalDeviceFaultFeaturesEXT *ext =
-         (VkPhysicalDeviceFaultFeaturesEXT*) vk_find_struct_const(pCreateInfo, PHYSICAL_DEVICE_FAULT_FEATURES_EXT);
+      const VkPhysicalDeviceFaultFeaturesEXT *ext =
+         vk_find_struct_const(pCreateInfo->pNext, PHYSICAL_DEVICE_FAULT_FEATURES_EXT);
 
-      if (ext == NULL) {
+      if (ext == NULL)
          wrapper_create_info.pNext = &fault_features_ext;
-         ext = &fault_features_ext;
-      }
-      ext->deviceFault = physical_device->base_supported_features.deviceFault;
-      ext->deviceFaultVendorBinary = physical_device->base_supported_features.deviceFaultVendorBinary;
    }
 
    result = vk_device_init(&device->vk, &physical_device->vk,
@@ -296,9 +312,17 @@ WRAPPER_CreateDevice(VkPhysicalDevice physicalDevice,
    wrapper_create_info.enabledExtensionCount = wrapper_enable_extension_count;
    wrapper_create_info.ppEnabledExtensionNames = wrapper_enable_extensions;
    
-   pdf = (void *)pCreateInfo->pEnabledFeatures;
-   pdf2 = __vk_find_struct((void *)pCreateInfo->pNext,
-            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2);
+   if (pCreateInfo->pEnabledFeatures) {
+      enabled_features_copy = *pCreateInfo->pEnabledFeatures;
+      wrapper_create_info.pEnabledFeatures = &enabled_features_copy;
+      pdf = &enabled_features_copy;
+   }
+
+   if (features2_is_head) {
+      enabled_features2_copy = *input_features2;
+      wrapper_create_info.pNext = &enabled_features2_copy;
+      pdf2 = &enabled_features2_copy;
+   }
    
    #define DISABLE_FEATURE(feature) \
    if (pdf && pdf->feature) { \
@@ -311,8 +335,6 @@ WRAPPER_CreateDevice(VkPhysicalDevice physicalDevice,
    DISABLE_FEATURE(textureCompressionBC);
    DISABLE_FEATURE(shaderClipDistance);
    DISABLE_FEATURE(shaderCullDistance);
-   // DISABLE_FEATURE(logicOp); // Missing on G57 r32p1
-   // DISABLE_FEATURE(variableMultisampleRate); // Missing on G57 r32p1
    
    // DEBUG: Disable ClipDistance
    if (CHECK_FLAG("FORCE_CLIP_DISTANCE")) {
