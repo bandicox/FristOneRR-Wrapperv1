@@ -1,4 +1,4 @@
-name: Android ARM64 Mesa build
+name: Android ARM64 Vulkan wrapper build
 
 on:
   pull_request:
@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   build-android-arm64:
-    name: PanVK + Vulkan wrapper (Android arm64-v8a)
+    name: Android Vulkan wrapper (arm64-v8a)
     runs-on: ubuntu-24.04
     timeout-minutes: 120
 
@@ -111,7 +111,7 @@ jobs:
             -Dplatform-sdk-version=29 \
             -Dandroid-stub=true \
             -Dgallium-drivers=[] \
-            -Dvulkan-drivers=panfrost,wrapper \
+            -Dvulkan-drivers=wrapper \
             -Dvulkan-layers=[] \
             -Dgbm=disabled \
             -Degl=disabled \
@@ -124,18 +124,23 @@ jobs:
             -Dcpp_rtti=false \
             -Db_lundef=false
 
-      - name: Compile PanVK and Vulkan wrapper
+      - name: Compile Android Vulkan wrapper
         run: |
           ninja -C build-android-aarch64 --parallel 2
           DESTDIR="$GITHUB_WORKSPACE/dist" meson install -C build-android-aarch64
 
-      - name: Verify Android ARM64 outputs
+      - name: Verify Android ARM64 wrapper outputs
         run: |
-          find dist -type f -name '*.so' -print
-          test -n "$(find dist -type f -name 'libvulkan_wrapper.so' -print -quit)"
-          test -n "$(find dist -type f -name 'libvulkan_panfrost.so' -print -quit)"
-          file "$(find dist -type f -name 'libvulkan_wrapper.so' -print -quit)"
-          file "$(find dist -type f -name 'libvulkan_panfrost.so' -print -quit)"
+          set -euo pipefail
+          wrapper_so="$(find dist -type f -name 'libvulkan_wrapper.so' -print -quit)"
+          wrapper_icd="$(find dist -type f -name '*wrapper_icd*.json' -print -quit)"
+          test -n "$wrapper_so"
+          test -n "$wrapper_icd"
+          file "$wrapper_so"
+          TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          "$TOOLCHAIN/llvm-readelf" -h "$wrapper_so" | grep -q 'AArch64'
+          echo "Verified ARM64 wrapper: $wrapper_so"
+          echo "Verified wrapper ICD manifest: $wrapper_icd"
 
       - name: Upload Android ARM64 build artifacts and logs
         if: always()
