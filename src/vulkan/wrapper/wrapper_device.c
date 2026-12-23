@@ -291,6 +291,10 @@ WRAPPER_CreateDevice(VkPhysicalDevice physicalDevice,
          vk_find_struct_const(pCreateInfo->pNext, PHYSICAL_DEVICE_FAULT_FEATURES_EXT);
 
       if (ext == NULL) {
+         fault_features_ext.deviceFault =
+            physical_device->base_supported_features.deviceFault;
+         fault_features_ext.deviceFaultVendorBinary =
+            physical_device->base_supported_features.deviceFaultVendorBinary;
          inject_fault_features = true;
          wrapper_create_info.pNext = &fault_features_ext;
       }
