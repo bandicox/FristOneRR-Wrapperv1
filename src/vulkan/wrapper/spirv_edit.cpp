@@ -10,8 +10,8 @@ extern "C" {
 #include "wrapper_debug.h"
 }
 
-#include "spirv-tools/spirv-tools/optimizer.hpp"
-#include "spirv-tools/spirv-tools/libspirv.hpp"
+#include "spirv-tools/optimizer.hpp"
+#include "spirv-tools/libspirv.hpp"
 
 extern "C"
 void log_disassembly_to_cmd_log(const uint32_t* spirv_binary, size_t spirv_word_count) {
