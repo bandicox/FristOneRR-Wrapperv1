@@ -10,6 +10,7 @@
 #include "vk_printers.h"
 #include "wrapper_checks.h"
 
+#include <fcntl.h>
 #include <android/hardware_buffer.h>
 #include <vndk/hardware_buffer.h>
 #include <sys/mman.h>
