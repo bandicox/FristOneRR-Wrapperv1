@@ -472,7 +472,6 @@ WRAPPER_MapMemory2KHR(VkDevice _device,
 
    if (debug) WLOGD("Creating a memory map for mem %p (ahb=%p)", pMemoryMapInfo->memory, mem->ahardware_buffer);
 
-   int ahb_size = -1;
    if (mem->ahardware_buffer) {
       const native_handle_t *handle;
       const int *handle_fds;
@@ -490,7 +489,6 @@ WRAPPER_MapMemory2KHR(VkDevice _device,
          }
          if (size >= mem->alloc_size) {
             if (debug) WLOGD("Found size from lseek(idx=%d, fd=%d) = %lld (vs alloc_size of %zu)", idx, handle_fds[idx], (long long)size, mem->alloc_size);
-            ahb_size = size;
             break;
          }
       }
