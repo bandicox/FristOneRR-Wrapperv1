@@ -55,13 +55,10 @@ wrapper_setup_device_extensions(struct wrapper_physical_device *pdevice) {
          exts->extensions[idx] = true;
    }
 
-   exts->KHR_present_wait = false;
-   exts->KHR_present_id = false;
    if (CHECK_FLAG("NO_PRESENT_WAIT")) {
-      if (exts->KHR_present_wait) {
-         WLOG("Disabling KHR_present_wait, some drivers misreport KHR_timeline_semaphore support (e.g. Adreno 6XX, disable by setting NO_PRESENT_WAIT=0)");
-         exts->KHR_present_wait = false;
-      }
+      WLOG("Disabling KHR_present_wait and KHR_present_id by request");
+      exts->KHR_present_wait = false;
+      exts->KHR_present_id = false;
    }
 
    // DEBUG: Disable VK_KHR_external_memory_fd to avoid dxvk assuming it has VK_KHR_external_memory_win32
