@@ -78,17 +78,20 @@ wrapper_dmabuf_alloc(struct wrapper_device *device, size_t size)
 
 uint32_t
 wrapper_select_device_memory_type(struct wrapper_device *device,
-                                  VkMemoryPropertyFlags flags) {
-   VkPhysicalDeviceMemoryProperties *props =
+                                  VkMemoryPropertyFlags flags,
+                                  uint32_t memory_type_bits) {
+   const VkPhysicalDeviceMemoryProperties *props =
       &device->physical->memory_properties;
-   int idx;
 
-   for (idx = 0; idx < props->memoryTypeCount; idx ++) {
-      if (props->memoryTypes[idx].propertyFlags & flags) {
-         break;
-      }
+   for (uint32_t idx = 0; idx < props->memoryTypeCount; idx++) {
+      if ((memory_type_bits & (1u << idx)) == 0)
+         continue;
+
+      if ((props->memoryTypes[idx].propertyFlags & flags) == flags)
+         return idx;
    }
-   return idx < props->memoryTypeCount ? idx : UINT32_MAX;
+
+   return UINT32_MAX;
 }
 
 static VkResult
@@ -122,14 +125,22 @@ wrapper_allocate_memory_dmaheap(struct wrapper_device *device,
       .fd = os_dupfd_cloexec(*out_fd),
       .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
    };
+   if (import_fd_info.fd < 0)
+      return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+
    allocate_info = *pAllocateInfo;
    allocate_info.pNext = &import_fd_info;
    allocate_info.memoryTypeIndex =
       wrapper_select_device_memory_type(device,
          VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT |
          VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-         VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
+         VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
          memory_fd_props.memoryTypeBits);
+
+   if (allocate_info.memoryTypeIndex == UINT32_MAX) {
+      close(import_fd_info.fd);
+      return VK_ERROR_FEATURE_NOT_PRESENT;
+   }
 
    result = wrapper_device_trampolines.AllocateMemory((VkDevice) device, &allocate_info, pAllocator, pMemory);
 
