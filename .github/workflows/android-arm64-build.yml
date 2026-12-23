@@ -1,9 +1,6 @@
 name: Android ARM64 Mesa build
 
 on:
-  push:
-    branches:
-      - optimize/mali-g57-wrapper
   pull_request:
     branches:
       - fristonerr-wrapper-v1
@@ -51,6 +48,7 @@ jobs:
 
       - name: Build SPIRV-Tools for Android arm64
         run: |
+          mkdir -p third_party
           git clone --depth 1 --recurse-submodules https://github.com/KhronosGroup/SPIRV-Tools.git third_party/SPIRV-Tools
           test -d third_party/SPIRV-Tools/external/spirv-headers
           cmake -S third_party/SPIRV-Tools -B third_party/SPIRV-Tools/build-android \
