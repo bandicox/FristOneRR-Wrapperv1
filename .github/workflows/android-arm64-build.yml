@@ -122,7 +122,7 @@ jobs:
             -Dllvm=disabled \
             -Dbuild-tests=false \
             -Dcpp_rtti=false \
-            -Db_lundef=false
+            -Db_lundef=true
 
       - name: Compile Android Vulkan wrapper
         run: |
