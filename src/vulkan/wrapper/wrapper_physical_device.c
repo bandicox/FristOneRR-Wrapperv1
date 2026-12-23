@@ -28,7 +28,7 @@ wrapper_setup_device_extensions(struct wrapper_physical_device *pdevice) {
    
    static bool has_already_logged_properties = false;
    if (!has_already_logged_properties) {
-      // has_already_logged_properties = true;
+      has_already_logged_properties = true;
       WLOGD("EnumerateDeviceExtensionProperties:");
       for (int i = 0; i < pdevice_extension_count; i++) {
          LOG_STRUCT(VkExtensionProperties, &pdevice_extensions[i]);
@@ -64,10 +64,6 @@ wrapper_setup_device_extensions(struct wrapper_physical_device *pdevice) {
       }
    }
 
-   // Needed by dxvk
-   exts->EXT_transform_feedback = true;
-   exts->EXT_host_query_reset = true;
-   exts->EXT_custom_border_color = true;
    // DEBUG: Disable VK_KHR_external_memory_fd to avoid dxvk assuming it has VK_KHR_external_memory_win32
    // exts->KHR_external_memory_fd = false;
 
@@ -151,32 +147,19 @@ VkResult enumerate_physical_device(struct vk_instance *_instance)
       struct vk_features *supported_features = &pdevice->vk.supported_features;
       pdevice->base_supported_features = *supported_features;
 
-      supported_features->geometryShader = true;
-      supported_features->presentId = true;
-      supported_features->multiViewport = true;
-      supported_features->depthClamp = true;
-      supported_features->depthBiasClamp = true;
+      /*
+       * Only advertise capabilities that the wrapper actually implements.
+       * The following are wrapper-side emulations: placed memory mapping,
+       * BC texture decode, and clip/cull-distance lowering. All other Vulkan
+       * features remain exactly as reported by the underlying driver.
+       */
       supported_features->memoryMapPlaced = true;
       supported_features->memoryUnmapReserve = true;
       supported_features->textureCompressionBC = true;
-      supported_features->fillModeNonSolid = true;
       supported_features->shaderClipDistance = true;
       supported_features->shaderCullDistance = true;
-      supported_features->presentWait = supported_features->timelineSemaphore;
       supported_features->swapchainMaintenance1 = true;
       supported_features->imageCompressionControlSwapchain = false;
-
-      // dxvk extension features support
-      supported_features->geometryStreams = true;
-      supported_features->transformFeedback = true;
-      supported_features->hostQueryReset = true;
-      supported_features->customBorderColors = true;
-      supported_features->customBorderColorWithoutFormat = true;
-      supported_features->dualSrcBlend = true; // Missing on G715 r38p1
-      // supported_features->logicOp = true; // Missing on G57 r32p1
-      supported_features->multiDrawIndirect = true; // Missing on G57 r32p1
-      supported_features->vertexPipelineStoresAndAtomics = true; // Missing on G57 r32p1
-      // supported_features->variableMultisampleRate = true; // Missing on G57 r32p1
       
       result = wsi_device_init(&pdevice->wsi_device,
                                wrapper_physical_device_to_handle(pdevice),
@@ -328,40 +311,15 @@ WRAPPER_GetPhysicalDeviceFeatures(VkPhysicalDevice physicalDevice,
 }
 
 WRAPPER_GetPhysicalDeviceFeatures2(VkPhysicalDevice physicalDevice,
-                                   VkPhysicalDeviceFeatures2* pFeatures) {                                                              
+                                   VkPhysicalDeviceFeatures2* pFeatures)
+{
+   /*
+    * Report the wrapper's validated feature table. Do not fabricate extension
+    * feature bits here: applications use this query to decide which commands
+    * they may issue, and the underlying device must really support them.
+    */
    vk_common_GetPhysicalDeviceFeatures2(physicalDevice, pFeatures);
-   // Fake select dxvk 1.10.3 mandatory features
-   vk_foreach_struct(pnext, pFeatures->pNext) {
-      switch (pnext->sType) {
-         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT:
-         {
-            VkPhysicalDeviceTransformFeedbackFeaturesEXT *extTransformFeedback =
-                (VkPhysicalDeviceTransformFeedbackFeaturesEXT*) pnext;
-            extTransformFeedback->transformFeedback = true;
-            extTransformFeedback->geometryStreams = true;
-            break;
-         }
-         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT:
-         {
-            VkPhysicalDeviceCustomBorderColorFeaturesEXT *extCustomBorderColor =
-                (VkPhysicalDeviceCustomBorderColorFeaturesEXT*) pnext;
-            extCustomBorderColor->customBorderColors = VK_TRUE;
-            extCustomBorderColor->customBorderColorWithoutFormat = VK_TRUE;
-            break;
-         }
-         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_QUERY_RESET_FEATURES_EXT:
-         {
-            VkPhysicalDeviceHostQueryResetFeaturesEXT *extHostQueryReset =
-                (VkPhysicalDeviceHostQueryResetFeaturesEXT*) pnext;
-            extHostQueryReset->hostQueryReset = VK_TRUE;
-            break;
-         }
-         default:
-            break;
-      }
-   }
 }
-
 WRAPPER_GetPhysicalDeviceProperties2(VkPhysicalDevice physicalDevice,
                                      VkPhysicalDeviceProperties2* pProperties)
 {
