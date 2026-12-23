@@ -309,7 +309,8 @@ WRAPPER_AllocateMemory(VkDevice _device,
                        const VkAllocationCallbacks* pAllocator,
                        VkDeviceMemory* pMemory) {
     VK_FROM_HANDLE(wrapper_device, device, _device);
-    struct wrapper_device_memory *mem;
+    struct wrapper_device_memory *mem = NULL;
+    VkMemoryAllocateInfo allocate_info = *pAllocateInfo;
     VkResult result;
 
     bool debug = should_log_memory_debug();
@@ -350,6 +351,7 @@ WRAPPER_AllocateMemory(VkDevice _device,
         vk_error(device, result);
         goto out;
     }
+    mem->alloc_size = pAllocateInfo->allocationSize;
 
     if (debug) WLOGD("Trying dmabuf");
     result = wrapper_allocate_memory_dmabuf(device, pAllocateInfo,
@@ -378,13 +380,12 @@ WRAPPER_AllocateMemory(VkDevice _device,
     }
 
 out:
-    simple_mtx_unlock(&mem->device->resource_mutex);
+    simple_mtx_unlock(&device->resource_mutex);
     if (debug) WLOGD("vkAllocateMemory returned %d", result);
     goto tracking;
 
 fallback:
     if (debug) WLOGD("Dispatching to vkAllocateMemory (not emulating AllocateMemory)");
-    VkMemoryAllocateInfo allocate_info = *pAllocateInfo;
     result = CHECK(AllocateMemory(_device, &allocate_info, pAllocator, pMemory));
     if (debug) WLOGD("vkAllocateMemory returned %d", result);
 
