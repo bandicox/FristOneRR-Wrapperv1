@@ -63,6 +63,8 @@ jobs:
             -DSPIRV_SKIP_EXECUTABLES=ON \
             -DSPIRV_SKIP_TESTS=ON \
             -DSPIRV_WERROR=OFF \
+            -DSPIRV_TOOLS_BUILD_STATIC=OFF \
+            -DSPIRV_TOOLS_LIBRARY_TYPE=STATIC \
             -DBUILD_SHARED_LIBS=OFF
           cmake --build third_party/SPIRV-Tools/build-android \
             --target SPIRV-Tools-opt SPIRV-Tools --parallel 2
