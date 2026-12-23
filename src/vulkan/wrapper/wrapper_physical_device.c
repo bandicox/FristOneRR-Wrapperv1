@@ -1,4 +1,5 @@
 #include <math.h>
+#include <fcntl.h>
 
 #include "wrapper_private.h"
 #include "wrapper_entrypoints.h"
