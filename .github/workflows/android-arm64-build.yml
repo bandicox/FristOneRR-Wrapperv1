@@ -86,7 +86,7 @@ jobs:
           [binaries]
           ar = '$TOOLCHAIN/llvm-ar'
           c = '$TOOLCHAIN/aarch64-linux-android29-clang'
-          cpp = ['$TOOLCHAIN/aarch64-linux-android29-clang++', '-fno-exceptions', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', '-static-libstdc++']
+          cpp = '$TOOLCHAIN/aarch64-linux-android29-clang++'
           c_ld = 'lld'
           cpp_ld = 'lld'
           strip = '$TOOLCHAIN/llvm-strip'
