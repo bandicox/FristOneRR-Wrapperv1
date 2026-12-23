@@ -126,7 +126,7 @@ jobs:
 
       - name: Compile Android Vulkan wrapper
         run: |
-          ninja -C build-android-aarch64 --parallel 2
+          ninja -C build-android-aarch64 -j 2
           DESTDIR="$GITHUB_WORKSPACE/dist" meson install -C build-android-aarch64
 
       - name: Verify Android ARM64 wrapper outputs
